@@ -1,0 +1,31 @@
+# Smart Game Picks — web demo
+
+Click-to-use version of SmartGameSearch, running as one Cloudflare Worker.
+
+- **Frontend**: Vite + React, served as static assets.
+- **API**: `POST /api/recommend {query, lang}` → Workers AI suggests games → Steam store search adds link, cover and price. Titles that Steam cannot find are dropped.
+- **No API keys**: Workers AI is a binding; the Steam store search is public.
+
+## Cost and abuse limits
+
+- Workers AI on the Workers Free plan is hard-capped at 10,000 Neurons/day; past that the API returns 503 until 00:00 UTC. No charges.
+- Rate limits: 5 requests/min per IP, 40 requests/min site-wide (`ratelimits` in `wrangler.jsonc`).
+- Queries are limited to 200 characters; identical queries are cached for 24 hours and don't count against limits.
+- Model is the `MODEL` var in `wrangler.jsonc`.
+
+## Develop
+
+```sh
+cd web
+npm install
+npm test
+npm run build
+npx wrangler dev   # needs `wrangler login`; Workers AI always runs remotely
+```
+
+## Deploy (Cloudflare Workers Builds)
+
+Workers & Pages → Create → Import a repository → this repo, with
+root directory `web`, build command `npm run build`, deploy command `npx wrangler deploy`.
+
+The original 2024 code (`client/`, `backend/`) is kept unchanged; it used the Google Custom Search JSON API, which closes on 2027-01-01.

@@ -1,0 +1,134 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  extractText,
+  lookupSteam,
+  normalizeQuery,
+  parseSuggestions,
+  pickMatch,
+  toCard,
+} from "../src/worker/recommend";
+import { handleRecommend, type Env } from "../src/worker/index";
+
+const steamItems = (name: string, id: number) => ({
+  items: [{ type: "app", name, id, tiny_image: "t.jpg", price: { currency: "USD", final: 1499 } }],
+});
+
+const okLimit = { limit: vi.fn(async () => ({ success: true })) };
+
+function env(aiOut: unknown, limits = okLimit): Env {
+  return {
+    AI: { run: vi.fn(async () => aiOut) } as any,
+    MODEL: "@cf/test",
+    RL_IP: limits as any,
+    RL_GLOBAL: limits as any,
+    ASSETS: {} as any,
+  };
+}
+const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as any;
+const post = (body: unknown) =>
+  new Request("https://x/api/recommend", { method: "POST", body: JSON.stringify(body) });
+
+describe("normalizeQuery", () => {
+  it("trims and collapses whitespace", () => expect(normalizeQuery("  a   b ")).toBe("a b"));
+  it("rejects short, long and non-string", () => {
+    expect(normalizeQuery("a")).toBeNull();
+    expect(normalizeQuery("x".repeat(201))).toBeNull();
+    expect(normalizeQuery(42)).toBeNull();
+  });
+});
+
+describe("parseSuggestions", () => {
+  it("handles fences, think blocks and duplicates", () => {
+    const text =
+      '<think>hmm {"no":1}</think>```json\n{"games":[{"title":"Hades","reason":"fast"},{"title":"hades","reason":"dup"},{"title":"Celeste","reason":"tight"}]}\n```';
+    expect(parseSuggestions(text)).toEqual([
+      { title: "Hades", reason: "fast" },
+      { title: "Celeste", reason: "tight" },
+    ]);
+  });
+  it("returns [] on garbage", () => expect(parseSuggestions("sorry, no")).toEqual([]));
+});
+
+describe("extractText", () => {
+  it("reads response, object response and choices", () => {
+    expect(extractText({ response: "hi" })).toBe("hi");
+    expect(extractText({ response: { games: [] } })).toBe('{"games":[]}');
+    expect(extractText({ choices: [{ message: { content: "yo" } }] })).toBe("yo");
+  });
+});
+
+describe("pickMatch / toCard", () => {
+  it("prefers exact match, ignores DLC", () => {
+    const items = [
+      { type: "dlc", name: "Hades", id: 1 },
+      { type: "app", name: "Hades II", id: 2 },
+      { type: "app", name: "Hades™", id: 3 },
+    ];
+    expect(pickMatch("Hades", items)?.id).toBe(3);
+    expect(pickMatch("Unknown Game", items)).toBeNull();
+  });
+  it("formats price", () => {
+    expect(toCard({ title: "a", reason: "r" }, { name: "A", id: 9, price: { currency: "USD", final: 0 } }).price).toBe("Free");
+    expect(toCard({ title: "a", reason: "r" }, { name: "A", id: 9 }).price).toBeNull();
+  });
+});
+
+describe("lookupSteam", () => {
+  it("drops unmatched and failed lookups", async () => {
+    const f = vi.fn(async (url: string) => {
+      if (url.includes("Boom")) throw new Error("net");
+      if (url.includes("Stardew")) return Response.json(steamItems("Stardew Valley", 413150));
+      return Response.json({ items: [] });
+    });
+    const cards = await lookupSteam(
+      [
+        { title: "Stardew Valley", reason: "cozy" },
+        { title: "Made Up", reason: "x" },
+        { title: "Boom", reason: "x" },
+      ],
+      f as any,
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ appId: 413150, price: "$14.99", url: "https://store.steampowered.com/app/413150/" });
+  });
+});
+
+describe("handleRecommend", () => {
+  const ai = { response: '{"games":[{"title":"Stardew Valley","reason":"cozy"}]}' };
+  const fetchFn = vi.fn(async () => Response.json(steamItems("Stardew Valley", 413150)));
+
+  it("returns results", async () => {
+    const res = await handleRecommend(post({ query: "farm game" }), env(ai), ctx, { fetch: fetchFn as any, cache: null });
+    expect(res.status).toBe(200);
+    const data: any = await res.json();
+    expect(data.results[0].title).toBe("Stardew Valley");
+  });
+
+  it("validates input", async () => {
+    const res = await handleRecommend(post({ query: "" }), env(ai), ctx, { fetch: fetchFn as any, cache: null });
+    expect(res.status).toBe(400);
+  });
+
+  it("rate limits before calling AI", async () => {
+    const e = env(ai, { limit: vi.fn(async () => ({ success: false })) });
+    const res = await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache: null });
+    expect(res.status).toBe(429);
+    expect((e.AI.run as any).mock.calls).toHaveLength(0);
+  });
+
+  it("maps AI failure to 503", async () => {
+    const e = env(ai);
+    (e.AI.run as any).mockRejectedValueOnce(new Error("4006: daily free allocation exceeded"));
+    const res = await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache: null });
+    expect(res.status).toBe(503);
+  });
+
+  it("serves cache hits without touching limits or AI", async () => {
+    const cached = Response.json({ query: "farm game", results: [] });
+    const cache = { match: vi.fn(async () => cached), put: vi.fn() } as any;
+    const e = env(ai);
+    const res = await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache });
+    expect(res).toBe(cached);
+    expect((e.AI.run as any).mock.calls).toHaveLength(0);
+  });
+});
