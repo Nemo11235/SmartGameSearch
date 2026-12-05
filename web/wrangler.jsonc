@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "smart-game-search",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  // Static frontend built by Vite; /api/* goes to the Worker first.
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // Workers AI: no API key needed. On the Workers Free plan usage is hard-capped
+  // at 10,000 Neurons/day, so the public demo cannot run up a bill.
+  "ai": { "binding": "AI" },
+  "vars": {
+    "MODEL": "@cf/google/gemma-4-26b-a4b-it"
+  },
+  // Abuse protection: per-IP and whole-site request limits (period must be 10 or 60s).
+  "ratelimits": [
+    { "name": "RL_IP", "namespace_id": "1101", "simple": { "limit": 5, "period": 60 } },
+    { "name": "RL_GLOBAL", "namespace_id": "1102", "simple": { "limit": 40, "period": 60 } }
+  ]
+}
