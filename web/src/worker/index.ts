@@ -4,18 +4,50 @@ import {
   lookupSteam,
   normalizeQuery,
   parseSuggestions,
+  withTimeout,
   type Lang,
+  type Suggestion,
 } from "./recommend";
 
 export interface Env {
   AI: Ai;
   MODEL: string;
+  FALLBACK_MODEL?: string;
   RL_IP: RateLimit;
   RL_GLOBAL: RateLimit;
   ASSETS: Fetcher;
 }
 
 const CACHE_TTL = 60 * 60 * 24;
+const AI_TIMEOUT_MS = 20_000;
+
+async function suggest(env: Env, query: string, lang: Lang): Promise<Suggestion[]> {
+  const models = [env.MODEL, env.FALLBACK_MODEL].filter((m): m is string => !!m);
+  let lastErr: unknown = null;
+  for (const model of models) {
+    const t0 = Date.now();
+    try {
+      const out = await withTimeout(
+        env.AI.run(model as any, {
+          messages: buildMessages(query, lang),
+          max_tokens: 900,
+          temperature: 0.6,
+        } as any),
+        AI_TIMEOUT_MS,
+        model,
+      );
+      const list = parseSuggestions(extractText(out));
+      console.log("ai_ok", model, `${Date.now() - t0}ms`, `${list.length} games`);
+      if (list.length > 0) return list;
+      console.warn("ai_unparseable", model, extractText(out).slice(0, 300));
+    } catch (err) {
+      lastErr = err;
+      console.error("ai_error", model, `${Date.now() - t0}ms`, String(err));
+    }
+  }
+  if (lastErr) throw lastErr;
+  return [];
+}
 
 function json(body: unknown, status = 200, extra: HeadersInit = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -66,26 +98,22 @@ export async function handleRecommend(
     return json({ error: "rate_limited" }, 429, { "retry-after": "60" });
   }
 
-  let suggestions;
+  let suggestions: Suggestion[];
   try {
-    const out = await env.AI.run(env.MODEL as any, {
-      messages: buildMessages(query, lang),
-      max_tokens: 2048,
-      temperature: 0.7,
-    } as any);
-    suggestions = parseSuggestions(extractText(out));
-  } catch (err) {
-    console.error("ai_error", String(err));
-    // Daily free allocation used up, or model unavailable.
+    suggestions = await suggest(env, query, lang);
+  } catch {
+    // Daily free allocation used up, model unavailable, or too slow.
     return json({ error: "ai_unavailable" }, 503);
   }
   if (suggestions.length === 0) return json({ error: "no_suggestions" }, 502);
 
+  const t0 = Date.now();
   const results = await lookupSteam(suggestions, deps.fetch);
+  console.log("steam_done", `${Date.now() - t0}ms`, `${results.length} cards`);
   const res = json({ query, results }, 200, {
     "cache-control": `public, max-age=${CACHE_TTL}`,
   });
-  if (deps.cache && results.length > 0) ctx.waitUntil(deps.cache.put(key, res.clone()));
+  if (deps.cache && results.length > 0 && results.every((r) => r.appId !== null)) ctx.waitUntil(deps.cache.put(key, res.clone()));
   return res;
 }
 

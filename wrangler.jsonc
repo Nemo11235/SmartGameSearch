@@ -17,7 +17,9 @@
   // at 10,000 Neurons/day, so the public demo cannot run up a bill.
   "ai": { "binding": "AI" },
   "vars": {
-    "MODEL": "@cf/google/gemma-4-26b-a4b-it"
+    // Non-reasoning models answer in a few seconds; the fallback is used if the first fails or times out.
+    "MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    "FALLBACK_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
   },
   // Abuse protection: per-IP and whole-site request limits (period must be 10 or 60s).
   "ratelimits": [

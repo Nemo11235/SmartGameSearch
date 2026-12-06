@@ -9,7 +9,7 @@ export interface Suggestion {
 }
 
 export interface GameCard extends Suggestion {
-  appId: number;
+  appId: number | null;
   url: string;
   image: string;
   thumb: string;
@@ -133,27 +133,60 @@ export function toCard(s: Suggestion, item: SteamItem): GameCard {
   };
 }
 
+// Used when Steam can't be reached: keep the AI pick, link to a Steam search.
+export function fallbackCard(s: Suggestion): GameCard {
+  return {
+    title: s.title,
+    reason: s.reason,
+    appId: null,
+    url: "https://store.steampowered.com/search/?term=" + encodeURIComponent(s.title),
+    image: "",
+    thumb: "",
+    price: null,
+  };
+}
+
+export const STEAM_TIMEOUT_MS = 6000;
+
 export async function lookupSteam(
   suggestions: Suggestion[],
   fetchFn: typeof fetch,
+  timeoutMs = STEAM_TIMEOUT_MS,
 ): Promise<GameCard[]> {
   const found = await Promise.all(
     suggestions.map(async (s) => {
       try {
         const res = await fetchFn(steamSearchUrl(s.title), {
           headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(timeoutMs),
         });
-        if (!res.ok) return null;
+        if (!res.ok) throw new Error(`steam ${res.status}`);
         const data = (await res.json()) as { items?: SteamItem[] };
         const item = pickMatch(s.title, data.items ?? []);
+        // Steam answered but has no such game: likely a made-up title, drop it.
         return item ? toCard(s, item) : null;
-      } catch {
-        return null;
+      } catch (err) {
+        console.warn("steam_lookup_failed", s.title, String(err));
+        return fallbackCard(s);
       }
     }),
   );
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   return found
-    .filter((c): c is GameCard => c !== null && !seen.has(c.appId) && !!seen.add(c.appId))
+    .filter((c): c is GameCard => {
+      if (!c) return false;
+      const k = c.appId !== null ? `app:${c.appId}` : `t:${simplify(c.title)}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
     .slice(0, MAX_RESULTS);
+}
+
+export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const t = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
 }

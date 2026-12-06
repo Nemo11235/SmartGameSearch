@@ -11,7 +11,7 @@ Click-to-use version of SmartGameSearch, running as one Cloudflare Worker (`smar
 - Workers AI on the Workers Free plan is hard-capped at 10,000 Neurons/day; past that the API returns 503 until 00:00 UTC. No charges.
 - Rate limits: 5 requests/min per IP, 40 requests/min site-wide (`ratelimits` in the root `wrangler.jsonc`).
 - Queries are limited to 200 characters; identical queries are cached for 24 hours and don't count against limits.
-- Model is the `MODEL` var in `wrangler.jsonc` (repo root).
+- Models are the `MODEL` and `FALLBACK_MODEL` vars in the root `wrangler.jsonc`. AI calls time out after 20s and Steam lookups after 6s; if Steam is unreachable the AI picks are shown with a Steam search link.
 
 ## Develop
 
