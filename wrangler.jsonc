@@ -1,12 +1,15 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "smart-game-search",
-  "main": "src/worker/index.ts",
+  // Lives at the repo root so Cloudflare Workers Builds finds it with default settings.
+  // The app itself is in web/.
+  "name": "smartgamesearch",
+  "main": "web/src/worker/index.ts",
+  // Wrangler runs this before every deploy/dev, so no separate build command is needed.
+  "build": { "command": "cd web && npm ci && npm run build" },
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },
   // Static frontend built by Vite; /api/* goes to the Worker first.
   "assets": {
-    "directory": "./dist",
+    "directory": "./web/dist",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
   },
