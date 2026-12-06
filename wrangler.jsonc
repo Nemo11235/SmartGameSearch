@@ -1,7 +1,7 @@
 {
   // Lives at the repo root so Cloudflare Workers Builds finds it with default settings.
   // The app itself is in web/.
-  "name": "smart-game-search",
+  "name": "smartgamesearch",
   "main": "web/src/worker/index.ts",
   // Wrangler runs this before every deploy/dev, so no separate build command is needed.
   "build": { "command": "cd web && npm ci && npm run build" },

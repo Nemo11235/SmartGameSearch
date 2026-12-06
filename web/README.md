@@ -1,6 +1,6 @@
 # Smart Game Picks — web demo
 
-Click-to-use version of SmartGameSearch, running as one Cloudflare Worker.
+Click-to-use version of SmartGameSearch, running as one Cloudflare Worker (`smartgamesearch`).
 
 - **Frontend**: Vite + React, served as static assets.
 - **API**: `POST /api/recommend {query, lang}` → Workers AI suggests games → Steam store search adds link, cover and price. Titles that Steam cannot find are dropped.
