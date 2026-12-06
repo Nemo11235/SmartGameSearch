@@ -74,7 +74,7 @@ describe("pickMatch / toCard", () => {
 });
 
 describe("lookupSteam", () => {
-  it("drops unmatched and failed lookups", async () => {
+  it("drops unmatched titles but keeps AI picks when Steam fails", async () => {
     const f = vi.fn(async (url: string) => {
       if (url.includes("Boom")) throw new Error("net");
       if (url.includes("Stardew")) return Response.json(steamItems("Stardew Valley", 413150));
@@ -88,8 +88,17 @@ describe("lookupSteam", () => {
       ],
       f as any,
     );
-    expect(cards).toHaveLength(1);
+    expect(cards).toHaveLength(2);
     expect(cards[0]).toMatchObject({ appId: 413150, price: "$14.99", url: "https://store.steampowered.com/app/413150/" });
+    expect(cards[1]).toMatchObject({ appId: null, title: "Boom", url: "https://store.steampowered.com/search/?term=Boom" });
+  });
+
+  it("times out a hanging Steam request", async () => {
+    const hang = vi.fn((_u: string, init: RequestInit) =>
+      new Promise<Response>((_, rej) => init.signal!.addEventListener("abort", () => rej(new Error("aborted")))),
+    );
+    const cards = await lookupSteam([{ title: "Slow", reason: "r" }], hang as any, 20);
+    expect(cards[0].appId).toBeNull();
   });
 });
 
@@ -121,6 +130,14 @@ describe("handleRecommend", () => {
     (e.AI.run as any).mockRejectedValueOnce(new Error("4006: daily free allocation exceeded"));
     const res = await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache: null });
     expect(res.status).toBe(503);
+  });
+
+  it("falls back to the second model", async () => {
+    const e = { ...env(ai), FALLBACK_MODEL: "@cf/fallback" };
+    (e.AI.run as any).mockRejectedValueOnce(new Error("boom"));
+    const res = await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache: null });
+    expect(res.status).toBe(200);
+    expect((e.AI.run as any).mock.calls.map((c: any[]) => c[0])).toEqual(["@cf/test", "@cf/fallback"]);
   });
 
   it("serves cache hits without touching limits or AI", async () => {

@@ -5,7 +5,7 @@ type Lang = "en" | "zh";
 interface GameCard {
   title: string;
   reason: string;
-  appId: number;
+  appId: number | null;
   url: string;
   image: string;
   thumb: string;
@@ -30,7 +30,9 @@ const copy = {
     empty: "No matching Steam games found. Try describing it differently.",
     errors: {
       rate_limited: "Too many requests. Please wait a minute and try again.",
-      ai_unavailable: "The demo has hit today's free AI quota. Please come back tomorrow.",
+      ai_unavailable: "The AI is busy or today's free quota is used up. Please try again later.",
+      no_suggestions: "The AI didn't return usable suggestions. Try rephrasing.",
+      timeout: "This is taking too long. Please try again.",
       invalid_query: `Please enter 2–${MAX} characters.`,
       default: "Something went wrong. Please try again.",
     } as Record<string, string>,
@@ -50,7 +52,9 @@ const copy = {
     empty: "没有找到匹配的 Steam 游戏，换个说法试试。",
     errors: {
       rate_limited: "请求太频繁，请一分钟后再试。",
-      ai_unavailable: "今天的免费 AI 额度已用完，请明天再来。",
+      ai_unavailable: "AI 服务繁忙或今日免费额度已用完，请稍后再试。",
+      no_suggestions: "AI 没给出有效推荐，换个说法试试。",
+      timeout: "等待时间过长，请重试。",
       invalid_query: `请输入 2–${MAX} 个字符。`,
       default: "出错了，请重试。",
     } as Record<string, string>,
@@ -83,9 +87,12 @@ export default function App() {
     setLoading(true);
     setError(null);
     setResults(null);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45_000);
     try {
       const res = await fetch("/api/recommend", {
         method: "POST",
+        signal: ctrl.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ query: trimmed, lang }),
       });
@@ -95,9 +102,10 @@ export default function App() {
       } else {
         setResults(data.results ?? []);
       }
-    } catch {
-      setError(t.errors.default);
+    } catch (err) {
+      setError((err as Error)?.name === "AbortError" ? t.errors.timeout : t.errors.default);
     } finally {
+      clearTimeout(timer);
       setLoading(false);
     }
   }
@@ -161,7 +169,8 @@ export default function App() {
         {results && results.length > 0 && (
           <div className="grid">
             {results.map((g) => (
-              <a key={g.appId} className="card" href={g.url} target="_blank" rel="noopener noreferrer">
+              <a key={g.url} className="card" href={g.url} target="_blank" rel="noopener noreferrer">
+                {g.image ? (
                 <img
                   src={g.image}
                   alt=""
@@ -171,6 +180,9 @@ export default function App() {
                     if (g.thumb && img.src !== g.thumb) img.src = g.thumb;
                   }}
                 />
+                ) : (
+                  <div className="noimg">{g.title}</div>
+                )}
                 <div className="body">
                   <div className="row">
                     <h2>{g.title}</h2>
