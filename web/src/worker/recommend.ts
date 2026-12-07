@@ -1,7 +1,7 @@
 // Core logic, kept free of Worker globals so it can be unit-tested.
 
 export const MAX_QUERY = 200;
-export const MAX_RESULTS = 8;
+export const MAX_RESULTS = 6;
 
 export interface Suggestion {
   title: string;
@@ -32,9 +32,9 @@ export function buildMessages(query: string, lang: Lang) {
       role: "system",
       content:
         "You are a video game recommendation engine for the Steam store. " +
-        "Given what the player wants, suggest 8 real games that are sold on Steam and fit the request well. " +
+        "Given what the player wants, suggest 6 real games that are sold on Steam and fit the request well. " +
         "Prefer a mix of well-known and lesser-known titles. Use each game's exact official Steam title in English. " +
-        `Write each reason in ${language}, one sentence, at most 25 words, explaining why it matches the request. ` +
+        `Write each reason in ${language}, one short sentence, at most 18 words, explaining why it matches the request. ` +
         'Respond with JSON only, no prose and no code fences, in this shape: {"games":[{"title":"...","reason":"..."}]}. ' +
         "If the request is not about games, still return games loosely inspired by its theme.",
     },
@@ -146,7 +146,7 @@ export function fallbackCard(s: Suggestion): GameCard {
   };
 }
 
-export const STEAM_TIMEOUT_MS = 6000;
+export const STEAM_TIMEOUT_MS = 5000;
 
 export async function lookupSteam(
   suggestions: Suggestion[],

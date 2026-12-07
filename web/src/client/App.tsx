@@ -21,6 +21,7 @@ const copy = {
     placeholder: "e.g. a cozy farming game I can play with a friend",
     search: "Find games",
     searching: "Thinking…",
+    slow: (n: number) => `Still thinking… ${n}s`,
     examples: [
       "Relaxing games for after work",
       "Hard roguelikes with deep builds",
@@ -48,6 +49,7 @@ const copy = {
     placeholder: "例如：能和朋友一起玩的轻松种田游戏",
     search: "推荐",
     searching: "思考中…",
+    slow: (n: number) => `仍在思考… ${n} 秒`,
     examples: ["下班后放松的游戏", "构筑深度高的硬核肉鸽", "10 小时内通关的剧情游戏", "一台电脑双人合作"],
     empty: "没有找到匹配的 Steam 游戏，换个说法试试。",
     errors: {
@@ -76,6 +78,7 @@ export default function App() {
   const [lang, setLang] = useState<Lang>(initialLang);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<GameCard[] | null>(null);
   const t = copy[lang];
@@ -87,8 +90,11 @@ export default function App() {
     setLoading(true);
     setError(null);
     setResults(null);
+    setElapsed(0);
+    const started = Date.now();
+    const tick = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 45_000);
+    const timer = setTimeout(() => ctrl.abort(), 35_000);
     try {
       const res = await fetch("/api/recommend", {
         method: "POST",
@@ -106,6 +112,7 @@ export default function App() {
       setError((err as Error)?.name === "AbortError" ? t.errors.timeout : t.errors.default);
     } finally {
       clearTimeout(timer);
+      clearInterval(tick);
       setLoading(false);
     }
   }
@@ -142,7 +149,7 @@ export default function App() {
               autoFocus
             />
             <button type="submit" disabled={loading || query.trim().length < 2}>
-              {loading ? t.searching : t.search}
+              {loading ? (elapsed >= 6 ? t.slow(elapsed) : t.searching) : t.search}
             </button>
           </form>
           <div className="chips">

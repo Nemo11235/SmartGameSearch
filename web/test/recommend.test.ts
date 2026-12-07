@@ -7,7 +7,10 @@ import {
   pickMatch,
   toCard,
 } from "../src/worker/recommend";
-import { handleRecommend, type Env } from "../src/worker/index";
+import { handleRecommend, memoClear, suggest, type Env } from "../src/worker/index";
+import { beforeEach } from "vitest";
+
+beforeEach(() => memoClear());
 
 const steamItems = (name: string, id: number) => ({
   items: [{ type: "app", name, id, tiny_image: "t.jpg", price: { currency: "USD", final: 1499 } }],
@@ -140,6 +143,14 @@ describe("handleRecommend", () => {
     expect((e.AI.run as any).mock.calls.map((c: any[]) => c[0])).toEqual(["@cf/test", "@cf/fallback"]);
   });
 
+  it("answers repeated questions from memory without calling AI again", async () => {
+    const e = env(ai);
+    await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache: null });
+    const res = await handleRecommend(post({ query: "Farm  game" }), e, ctx, { fetch: fetchFn as any, cache: null });
+    expect(res.headers.get("x-cache")).toBe("memory");
+    expect((e.AI.run as any).mock.calls).toHaveLength(1);
+  });
+
   it("serves cache hits without touching limits or AI", async () => {
     const cached = Response.json({ query: "farm game", results: [] });
     const cache = { match: vi.fn(async () => cached), put: vi.fn() } as any;
@@ -147,5 +158,35 @@ describe("handleRecommend", () => {
     const res = await handleRecommend(post({ query: "farm game" }), e, ctx, { fetch: fetchFn as any, cache });
     expect(res).toBe(cached);
     expect((e.AI.run as any).mock.calls).toHaveLength(0);
+  });
+});
+
+describe("suggest (hedging)", () => {
+  const good = { response: '{"games":[{"title":"Celeste","reason":"r"}]}' };
+  const never = () => new Promise(() => {});
+
+  it("starts the fallback when the primary is slow and returns its answer", async () => {
+    const e = { ...env(good), FALLBACK_MODEL: "@cf/fast" };
+    (e.AI.run as any).mockImplementation((m: string) => (m === "@cf/test" ? never() : Promise.resolve(good)));
+    const list = await suggest(e, "q", "en", { deadline: 500, hedgeAfter: 20 });
+    expect(list[0].title).toBe("Celeste");
+  });
+
+  it("prefers a fast primary and never starts the fallback", async () => {
+    const e = { ...env(good), FALLBACK_MODEL: "@cf/fast" };
+    await suggest(e, "q", "en", { deadline: 500, hedgeAfter: 200 });
+    expect((e.AI.run as any).mock.calls.map((c: any[]) => c[0])).toEqual(["@cf/test"]);
+  });
+
+  it("gives up at the deadline when both hang", async () => {
+    const e = { ...env(good), FALLBACK_MODEL: "@cf/fast" };
+    (e.AI.run as any).mockImplementation(never);
+    await expect(suggest(e, "q", "en", { deadline: 60, hedgeAfter: 10 })).rejects.toThrow(/timed out/);
+  });
+
+  it("rejects when both models fail", async () => {
+    const e = { ...env(good), FALLBACK_MODEL: "@cf/fast" };
+    (e.AI.run as any).mockRejectedValue(new Error("3040 capacity"));
+    await expect(suggest(e, "q", "en", { deadline: 500, hedgeAfter: 10 })).rejects.toThrow(/3040/);
   });
 });

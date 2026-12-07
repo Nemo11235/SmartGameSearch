@@ -19,34 +19,97 @@ export interface Env {
 }
 
 const CACHE_TTL = 60 * 60 * 24;
-const AI_TIMEOUT_MS = 20_000;
 
-async function suggest(env: Env, query: string, lang: Lang): Promise<Suggestion[]> {
-  const models = [env.MODEL, env.FALLBACK_MODEL].filter((m): m is string => !!m);
-  let lastErr: unknown = null;
-  for (const model of models) {
-    const t0 = Date.now();
-    try {
-      const out = await withTimeout(
-        env.AI.run(model as any, {
-          messages: buildMessages(query, lang),
-          max_tokens: 900,
-          temperature: 0.6,
-        } as any),
-        AI_TIMEOUT_MS,
-        model,
-      );
-      const list = parseSuggestions(extractText(out));
-      console.log("ai_ok", model, `${Date.now() - t0}ms`, `${list.length} games`);
-      if (list.length > 0) return list;
+// The Cache API is a no-op on *.workers.dev, so also keep recent answers in
+// memory: repeated questions (like the example chips) return instantly.
+const memo = new Map<string, { at: number; body: string }>();
+const MEMO_MAX = 200;
+export function memoGet(key: string): string | null {
+  const hit = memo.get(key);
+  if (!hit || Date.now() - hit.at > CACHE_TTL * 1000) return null;
+  return hit.body;
+}
+export function memoClear() {
+  memo.clear();
+}
+export function memoSet(key: string, body: string) {
+  if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value as string);
+  memo.set(key, { at: Date.now(), body });
+}
+// Total time budget for the AI step. The fast fallback model is started as a
+// hedge if the primary hasn't answered after HEDGE_AFTER_MS; the first usable
+// answer wins. Keeps the whole request well under the browser's timeout.
+export const AI_DEADLINE_MS = 22_000;
+export const HEDGE_AFTER_MS = 7_000;
+
+async function callModel(env: Env, model: string, query: string, lang: Lang): Promise<Suggestion[]> {
+  const t0 = Date.now();
+  try {
+    const out = await env.AI.run(model as any, {
+      messages: buildMessages(query, lang),
+      max_tokens: 600,
+      temperature: 0.6,
+    } as any);
+    const list = parseSuggestions(extractText(out));
+    console.log("ai_ok", model, `${Date.now() - t0}ms`, `${list.length} games`);
+    if (list.length === 0) {
       console.warn("ai_unparseable", model, extractText(out).slice(0, 300));
-    } catch (err) {
-      lastErr = err;
-      console.error("ai_error", model, `${Date.now() - t0}ms`, String(err));
+      throw new Error("unparseable");
     }
+    return list;
+  } catch (err) {
+    console.error("ai_error", model, `${Date.now() - t0}ms`, String(err));
+    throw err;
   }
-  if (lastErr) throw lastErr;
-  return [];
+}
+
+export async function suggest(
+  env: Env,
+  query: string,
+  lang: Lang,
+  opts = { deadline: AI_DEADLINE_MS, hedgeAfter: HEDGE_AFTER_MS },
+): Promise<Suggestion[]> {
+  const primary = callModel(env, env.MODEL, query, lang);
+  const fallbackModel = env.FALLBACK_MODEL;
+  if (!fallbackModel) return withTimeout(primary, opts.deadline, env.MODEL);
+
+  let started = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const startFallback = () => {
+    if (started) return null;
+    started = true;
+    if (timer) clearTimeout(timer);
+    return callModel(env, fallbackModel, query, lang);
+  };
+  // Start the fallback early if the primary is slow, or at once if it fails.
+  const hedged = new Promise<Suggestion[]>((resolve, reject) => {
+    timer = setTimeout(() => {
+      console.log("ai_hedge", fallbackModel);
+      startFallback()?.then(resolve, reject);
+    }, opts.hedgeAfter);
+    primary.catch(() => {
+      const p = startFallback();
+      if (p) p.then(resolve, reject);
+    });
+  });
+  try {
+    return await withTimeout(firstSuccess([primary, hedged]), opts.deadline, "ai");
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// Resolves with the first promise that succeeds; rejects only if all fail.
+function firstSuccess<T>(ps: Promise<T>[]): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let failed = 0;
+    let lastErr: unknown;
+    for (const p of ps)
+      p.then(resolve, (e) => {
+        lastErr = e;
+        if (++failed === ps.length) reject(lastErr);
+      });
+  });
 }
 
 function json(body: unknown, status = 200, extra: HeadersInit = {}): Response {
@@ -86,6 +149,8 @@ export async function handleRecommend(
   const key = new Request(
     `https://cache.smart-game-search/recommend/${lang}/${await sha(query.toLowerCase())}`,
   );
+  const mem = memoGet(key.url);
+  if (mem) return json(JSON.parse(mem), 200, { "x-cache": "memory" });
   const hit = deps.cache ? await deps.cache.match(key) : undefined;
   if (hit) return hit;
 
@@ -110,10 +175,12 @@ export async function handleRecommend(
   const t0 = Date.now();
   const results = await lookupSteam(suggestions, deps.fetch);
   console.log("steam_done", `${Date.now() - t0}ms`, `${results.length} cards`);
+  const complete = results.length > 0 && results.every((r) => r.appId !== null);
+  if (complete) memoSet(key.url, JSON.stringify({ query, results }));
   const res = json({ query, results }, 200, {
     "cache-control": `public, max-age=${CACHE_TTL}`,
   });
-  if (deps.cache && results.length > 0 && results.every((r) => r.appId !== null)) ctx.waitUntil(deps.cache.put(key, res.clone()));
+  if (deps.cache && complete) ctx.waitUntil(deps.cache.put(key, res.clone()));
   return res;
 }
 
