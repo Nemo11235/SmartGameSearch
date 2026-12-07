@@ -1,5 +1,11 @@
 import { useState, type FormEvent } from "react";
 
+// Estimated progress: rises quickly at first, then slows, never passes 95%
+// until the answer arrives (the server doesn't stream real progress).
+function estimate(ms: number): number {
+  return 0.95 * (1 - Math.exp(-ms / 8000));
+}
+
 type Lang = "en" | "zh";
 
 interface GameCard {
@@ -22,6 +28,7 @@ const copy = {
     search: "Find games",
     searching: "Thinking…",
     slow: (n: number) => `Still thinking… ${n}s`,
+    stages: ["Reading your request…", "AI is picking games…", "Checking Steam for details…", "Almost there…"],
     examples: [
       "Relaxing games for after work",
       "Hard roguelikes with deep builds",
@@ -50,6 +57,7 @@ const copy = {
     search: "推荐",
     searching: "思考中…",
     slow: (n: number) => `仍在思考… ${n} 秒`,
+    stages: ["正在理解你的需求…", "AI 正在挑选游戏…", "正在查询 Steam 详情…", "马上就好…"],
     examples: ["下班后放松的游戏", "构筑深度高的硬核肉鸽", "10 小时内通关的剧情游戏", "一台电脑双人合作"],
     empty: "没有找到匹配的 Steam 游戏，换个说法试试。",
     errors: {
@@ -78,7 +86,10 @@ export default function App() {
   const [lang, setLang] = useState<Lang>(initialLang);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [finishing, setFinishing] = useState(false);
+  const elapsed = Math.floor(elapsedMs / 1000);
+  const stage = elapsedMs < 2500 ? 0 : elapsedMs < 9000 ? 1 : elapsedMs < 16000 ? 2 : 3;
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<GameCard[] | null>(null);
   const t = copy[lang];
@@ -90,9 +101,11 @@ export default function App() {
     setLoading(true);
     setError(null);
     setResults(null);
-    setElapsed(0);
+    setElapsedMs(0);
+    setFinishing(false);
     const started = Date.now();
-    const tick = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    const tick = setInterval(() => setElapsedMs(Date.now() - started), 200);
+    let ok = false;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 35_000);
     try {
@@ -107,6 +120,7 @@ export default function App() {
         setError(t.errors[data.error] ?? t.errors.default);
       } else {
         setResults(data.results ?? []);
+        ok = true;
       }
     } catch (err) {
       setError((err as Error)?.name === "AbortError" ? t.errors.timeout : t.errors.default);
@@ -114,6 +128,11 @@ export default function App() {
       clearTimeout(timer);
       clearInterval(tick);
       setLoading(false);
+      // Let the bar fill to 100% and fade before it disappears.
+      if (ok) {
+        setFinishing(true);
+        setTimeout(() => setFinishing(false), 600);
+      }
     }
   }
 
@@ -161,6 +180,24 @@ export default function App() {
           </div>
         </section>
 
+        {(loading || finishing) && (
+          <div className={`progress${finishing ? " done" : ""}`} role="status" aria-live="polite">
+            <div className="progress-head">
+              <span className="pad" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 11h4M8 9v4M15 12h.01M18 10h.01" />
+                  <path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59l-.9 7.2A2.5 2.5 0 0 0 4.28 18.6c.94 0 1.8-.53 2.22-1.37L7.5 15h9l1 2.23c.42.84 1.28 1.37 2.22 1.37a2.5 2.5 0 0 0 2.48-2.81l-.9-7.2A4 4 0 0 0 17.32 5z" />
+                </svg>
+              </span>
+              <span className="stage">{finishing ? "" : t.stages[stage]}</span>
+              <span className="pct">{Math.round((finishing ? 1 : estimate(elapsedMs)) * 100)}%</span>
+            </div>
+            <div className="bar">
+              <div className="fill" style={{ transform: `scaleX(${finishing ? 1 : estimate(elapsedMs)})` }} />
+            </div>
+          </div>
+        )}
+
         {error && <p className="error" role="alert">{error}</p>}
 
         {loading && (
@@ -175,8 +212,8 @@ export default function App() {
 
         {results && results.length > 0 && (
           <div className="grid">
-            {results.map((g) => (
-              <a key={g.url} className="card" href={g.url} target="_blank" rel="noopener noreferrer">
+            {results.map((g, i) => (
+              <a key={g.url} className="card reveal" style={{ animationDelay: `${i * 70}ms` }} href={g.url} target="_blank" rel="noopener noreferrer">
                 {g.image ? (
                 <img
                   src={g.image}
